@@ -4,11 +4,38 @@ import { storage } from "./storage";
 import { api } from "@shared/routes";
 import { z } from "zod";
 import OpenAI from "openai";
+import crypto from "crypto";
 
 const openai = new OpenAI({
   apiKey: process.env.AI_INTEGRATIONS_OPENAI_API_KEY,
   baseURL: process.env.AI_INTEGRATIONS_OPENAI_BASE_URL,
 });
+
+// For demonstration: In a real app, this would be a secure Replit Secret
+const SERVER_SECRET_KEY = process.env.SESSION_SECRET || "default-secret-key-change-me";
+
+function encrypt(text: string) {
+  const iv = crypto.randomBytes(16);
+  const cipher = crypto.createCipheriv("aes-256-cbc", crypto.scryptSync(SERVER_SECRET_KEY, "salt", 32), iv);
+  let encrypted = cipher.update(text);
+  encrypted = Buffer.concat([encrypted, cipher.final()]);
+  return iv.toString("hex") + ":" + encrypted.toString("hex");
+}
+
+function decrypt(text: string) {
+  const textParts = text.split(":");
+  const iv = Buffer.from(textParts.shift()!, "hex");
+  const encryptedText = Buffer.from(textParts.join(":"), "hex");
+  const decipher = crypto.createDecipheriv("aes-256-cbc", crypto.scryptSync(SERVER_SECRET_KEY, "salt", 32), iv);
+  let decrypted = decipher.update(encryptedText);
+  decrypted = Buffer.concat([decrypted, decipher.final()]);
+  return decrypted.toString();
+}
+
+function sign(text: string) {
+  // Simple HMAC signature. To use your own custom logic, replace this function.
+  return crypto.createHmac("sha256", SERVER_SECRET_KEY).update(text).digest("hex");
+}
 
 export async function registerRoutes(
   httpServer: Server,
@@ -105,13 +132,34 @@ export async function registerRoutes(
     const type = req.query.type as string | undefined;
     const projectId = req.query.projectId ? Number(req.query.projectId) : undefined;
     const notesList = await storage.getNotes(type, projectId);
-    res.json(notesList);
+    
+    // Decrypt content for the client
+    const decryptedNotes = notesList.map(note => {
+      try {
+        const decrypted = decrypt(note.content);
+        return { ...note, content: decrypted };
+      } catch (e) {
+        // Fallback for unencrypted legacy data
+        return note;
+      }
+    });
+    
+    res.json(decryptedNotes);
   });
 
   app.post(api.notes.create.path, async (req, res) => {
     try {
       const input = api.notes.create.input.parse(req.body);
-      const note = await storage.createNote(input);
+      
+      // Encrypt sensitive content before storing
+      const encryptedContent = encrypt(input.content);
+      const signature = sign(encryptedContent);
+      
+      const note = await storage.createNote({
+        ...input,
+        content: encryptedContent,
+        metadata: { ...(input.metadata as object || {}), signature }
+      });
       res.status(201).json(note);
     } catch (err) {
       if (err instanceof z.ZodError) {
@@ -124,9 +172,25 @@ export async function registerRoutes(
   app.put(api.notes.update.path, async (req, res) => {
     try {
       const input = api.notes.update.input.parse(req.body);
-      const note = await storage.updateNote(Number(req.params.id), input);
+      
+      let updateData = { ...input };
+      if (input.content) {
+        const encryptedContent = encrypt(input.content);
+        const signature = sign(encryptedContent);
+        updateData.content = encryptedContent;
+        updateData.metadata = { ...(input.metadata as object || {}), signature };
+      }
+
+      const note = await storage.updateNote(Number(req.params.id), updateData);
       if (!note) return res.status(404).json({ message: "Note not found" });
-      res.json(note);
+      
+      // Decrypt for response
+      try {
+        const decrypted = decrypt(note.content);
+        res.json({ ...note, content: decrypted });
+      } catch (e) {
+        res.json(note);
+      }
     } catch (err) {
       if (err instanceof z.ZodError) {
         return res.status(400).json({ message: err.errors[0].message, field: err.errors[0].path.join('.') });
