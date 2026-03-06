@@ -38,5 +38,36 @@ task = "shell.exec"
 args = "npm run dev"
 waitForPort = 5000
 
+[[workflows.workflow]]
+name = "install electron"
+mode = "sequential"
+author = 53887749
+
+[[workflows.workflow.tasks]]
+task = "shell.exec"
+args = "npm install electron"
+
+[[workflows.workflow]]
+name = "audit fix"
+mode = "sequential"
+author = 53887749
+
+[[workflows.workflow.tasks]]
+task = "shell.exec"
+args = "npm audit fix"
+
+[[workflows.workflow]]
+name = "push to github"
+mode = "sequential"
+author = 53887749
+
+[[workflows.workflow.tasks]]
+task = "shell.exec"
+args = "git commit *"
+
+[[workflows.workflow.tasks]]
+task = "shell.exec"
+args = "git push"
+
 [agent]
 integrations = ["javascript_openai_ai_integrations:2.0.0", "javascript_database:1.0.0"]
