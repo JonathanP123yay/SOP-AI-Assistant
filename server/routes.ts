@@ -6,6 +6,10 @@ import { z } from "zod";
 import OpenAI from "openai";
 import crypto from "crypto";
 
+function generateCode(): string {
+  return Math.random().toString(36).substring(2, 10).toUpperCase();
+}
+
 const openai = new OpenAI({
   apiKey: process.env.AI_INTEGRATIONS_OPENAI_API_KEY,
   baseURL: process.env.AI_INTEGRATIONS_OPENAI_BASE_URL,
@@ -368,6 +372,61 @@ export async function registerRoutes(
       });
     }
   }).catch(console.error);
+
+  // -- User Code Management --
+  app.post("/api/users/code/reset", async (req, res) => {
+    try {
+      const { userId } = req.body;
+      const newCode = generateCode();
+      const user = await storage.updateUserCode(userId, newCode);
+      if (!user) return res.status(404).json({ message: "User not found" });
+      res.json({ code: user.code });
+    } catch (err) {
+      res.status(500).json({ message: "Failed to reset code" });
+    }
+  });
+
+  app.get("/api/users/:userId/code", async (req, res) => {
+    try {
+      const user = await storage.getUserByCode("");
+      res.json({ code: user?.code || "" });
+    } catch (err) {
+      res.status(500).json({ message: "Failed to get code" });
+    }
+  });
+
+  // -- Team Management --
+  app.post("/api/teams", async (req, res) => {
+    try {
+      const { name, managerId } = req.body;
+      const team = await storage.createTeam({ name, managerId: managerId || 1 });
+      res.status(201).json(team);
+    } catch (err) {
+      res.status(500).json({ message: "Failed to create team" });
+    }
+  });
+
+  app.post("/api/teams/add-member", async (req, res) => {
+    try {
+      const { teamId, userCode } = req.body;
+      const user = await storage.getUserByCode(userCode);
+      if (!user) return res.status(404).json({ message: "User code not found" });
+      
+      const member = await storage.addTeamMember({ teamId, userId: user.id });
+      res.status(201).json(member);
+    } catch (err) {
+      res.status(500).json({ message: "Failed to add team member" });
+    }
+  });
+
+  app.get("/api/teams/:teamId/members", async (req, res) => {
+    try {
+      const members = await storage.getTeamMembers(Number(req.params.teamId));
+      res.json(members);
+    } catch (err) {
+      res.status(500).json({ message: "Failed to get team members" });
+    }
+  });
 
   return httpServer;
 }

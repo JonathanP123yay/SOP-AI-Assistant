@@ -1,13 +1,24 @@
-import { projects, tasks, notes } from "@shared/schema";
+import { projects, tasks, notes, users, teams, teamMembers } from "@shared/schema";
 import type { 
   Project, InsertProject, UpdateProjectRequest,
   Task, InsertTask, UpdateTaskRequest,
-  Note, InsertNote, UpdateNoteRequest
+  Note, InsertNote, UpdateNoteRequest,
+  User, InsertUser, Team, InsertTeam, TeamMember, InsertTeamMember
 } from "@shared/schema";
 import { db } from "./db";
 import { eq } from "drizzle-orm";
 
 export interface IStorage {
+  // Users
+  getUserByCode(code: string): Promise<User | undefined>;
+  updateUserCode(userId: number, newCode: string): Promise<User | undefined>;
+
+  // Teams
+  createTeam(team: InsertTeam): Promise<Team>;
+  getTeamsByManager(managerId: number): Promise<Team[]>;
+  addTeamMember(teamMember: InsertTeamMember): Promise<TeamMember>;
+  getTeamMembers(teamId: number): Promise<(TeamMember & { user: User })[]>;
+
   // Projects
   getProjects(): Promise<Project[]>;
   getProject(id: number): Promise<Project | undefined>;
@@ -31,6 +42,47 @@ export interface IStorage {
 }
 
 export class DatabaseStorage implements IStorage {
+  // Users
+  async getUserByCode(code: string): Promise<User | undefined> {
+    const [user] = await db.select().from(users).where(eq(users.code, code));
+    return user || undefined;
+  }
+
+  async updateUserCode(userId: number, newCode: string): Promise<User | undefined> {
+    const [updated] = await db.update(users).set({ code: newCode }).where(eq(users.id, userId)).returning();
+    return updated || undefined;
+  }
+
+  // Teams
+  async createTeam(team: InsertTeam): Promise<Team> {
+    const [newTeam] = await db.insert(teams).values(team).returning();
+    return newTeam;
+  }
+
+  async getTeamsByManager(managerId: number): Promise<Team[]> {
+    return await db.select().from(teams).where(eq(teams.managerId, managerId));
+  }
+
+  async addTeamMember(teamMember: InsertTeamMember): Promise<TeamMember> {
+    const [member] = await db.insert(teamMembers).values(teamMember).returning();
+    return member;
+  }
+
+  async getTeamMembers(teamId: number): Promise<(TeamMember & { user: User })[]> {
+    const members = await db.select().from(teamMembers).where(eq(teamMembers.teamId, teamId));
+    const result: (TeamMember & { user: User })[] = [];
+    for (const member of members) {
+      const user = await this.getUser(member.userId);
+      if (user) result.push({ ...member, user });
+    }
+    return result;
+  }
+
+  private async getUser(userId: number): Promise<User | undefined> {
+    const [user] = await db.select().from(users).where(eq(users.id, userId));
+    return user || undefined;
+  }
+
   // Projects
   async getProjects(): Promise<Project[]> {
     return await db.select().from(projects);
