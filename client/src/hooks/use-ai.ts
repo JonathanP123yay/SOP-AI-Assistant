@@ -71,3 +71,27 @@ export function useCheckConflicts() {
     },
   });
 }
+
+export function useAssistant() {
+  const { toast } = useToast();
+
+  return useMutation({
+    mutationFn: async (data: z.infer<typeof api.ai.assistant.input>) => {
+      const validated = api.ai.assistant.input.parse(data);
+      const res = await fetch(api.ai.assistant.path, {
+        method: api.ai.assistant.method,
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(validated),
+        credentials: "include",
+      });
+      if (!res.ok) {
+        const err = await res.json();
+        throw new Error(err.message || "Failed to reach assistant");
+      }
+      return api.ai.assistant.responses[200].parse(await res.json());
+    },
+    onError: (error) => {
+      toast({ title: "Assistant error", description: error.message, variant: "destructive" });
+    },
+  });
+}

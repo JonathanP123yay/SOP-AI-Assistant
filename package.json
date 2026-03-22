@@ -4,12 +4,12 @@
   "type": "module",
   "license": "MIT",
   "scripts": {
+    "start": "NODE_ENV=production node dist/index.cjs",
     "dev": "NODE_ENV=development tsx server/index.ts",
     "build": "tsx script/build.ts",
-    "start": "NODE_ENV=production node dist/index.cjs",
     "check": "tsc",
     "db:push": "drizzle-kit push",
-    "main": "index.js"
+    "main": "dist/index.cjs"
   },
   "dependencies": {
     "@hello-pangea/dnd": "^18.0.1",
@@ -51,7 +51,8 @@
     "date-fns": "^3.6.0",
     "drizzle-orm": "^0.39.3",
     "drizzle-zod": "^0.7.1",
-    "electron": "^40.8.0",
+    "electron": "^40.8.3",
+    "electron-updater": "^6.8.3",
     "embla-carousel-react": "^8.6.0",
     "express": "^5.0.1",
     "express-session": "^1.19.0",
@@ -114,10 +115,7 @@
   },
   "overrides": {
     "drizzle-kit": {
-      "@esbuild-kit/esm-loader": "npm:tsx@^4.20.4"
+      "@esbuild-kit/esm-loader": "npm:tsx@^4.20.5"
     }
-  },
-  "optionalDependencies": {
-    "bufferutil": "^4.0.8"
   }
 }

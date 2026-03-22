@@ -4,41 +4,51 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { useState } from "react";
 import { useToast } from "@/hooks/use-toast";
-import { Moon, Sun, Copy, Trash2, Settings as SettingsIcon } from "lucide-react";
+import { Moon, Sun, Copy, Trash2, Settings as SettingsIcon, LogOut, RefreshCw, Download, Apple, Monitor, Laptop } from "lucide-react";
 import { useTheme } from "next-themes";
+import { useUser } from "@/hooks/use-user";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { apiRequest } from "@/lib/queryClient";
 
 export default function Settings() {
   const { toast } = useToast();
   const { theme, setTheme } = useTheme();
-  const [authCode, setAuthCode] = useState<string>("7K4M9P2B");
-  const [email, setEmail] = useState<string>("user@example.com");
+  const { user, logout } = useUser();
+  const queryClient = useQueryClient();
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
+  const downloadBaseUrl = (import.meta.env.VITE_APP_DOWNLOAD_BASE_URL as string | undefined) || "/downloads";
+  const buildDownloadUrl = (file: string) =>
+    downloadBaseUrl.endsWith("/") ? `${downloadBaseUrl}${file}` : `${downloadBaseUrl}/${file}`;
+  const downloads = [
+    { label: "macOS", icon: Apple, file: "express-ai-mac.dmg" },
+    { label: "Windows", icon: Monitor, file: "express-ai-windows.exe" },
+    { label: "Linux", icon: Laptop, file: "express-ai-linux.AppImage" },
+  ];
 
-  const copyToClipboard = () => {
-    navigator.clipboard.writeText(authCode);
-    toast({
-      title: "Copied!",
-      description: "Auth code copied to clipboard",
-    });
-  };
+  const resetCodeMutation = useMutation({
+    mutationFn: () => apiRequest("POST", "/api/users/code/reset", { userId: user?.id }),
+    onSuccess: async (res: Response) => {
+      const data = await res.json();
+      queryClient.setQueryData(["/api/auth/me"], (old: any) => old ? { ...old, code: data.code } : old);
+      toast({ title: "Code reset", description: "Your auth code has been updated" });
+    },
+    onError: () => toast({ title: "Error", description: "Failed to reset code", variant: "destructive" }),
+  });
 
-  const handleResetCode = () => {
-    const newCode = Math.random().toString(36).substring(2, 10).toUpperCase();
-    setAuthCode(newCode);
-    toast({
-      title: "Code Reset",
-      description: "Your auth code has been reset",
-    });
-  };
+  const deleteAccountMutation = useMutation({
+    mutationFn: () => apiRequest("DELETE", `/api/users/${user?.id}`),
+    onSuccess: () => {
+      queryClient.clear();
+      toast({ title: "Account deleted", description: "Your account has been permanently deleted", variant: "destructive" });
+    },
+    onError: () => toast({ title: "Error", description: "Failed to delete account", variant: "destructive" }),
+  });
 
-  const handleDeleteAccount = () => {
-    toast({
-      title: "Account Deleted",
-      description: "Your account and all associated data has been deleted",
-      variant: "destructive",
-    });
-    setShowDeleteConfirm(false);
-    // In a real app, this would call an API endpoint
+  const copyCode = () => {
+    if (user?.code) {
+      navigator.clipboard.writeText(user.code);
+      toast({ title: "Copied!", description: "Auth code copied to clipboard" });
+    }
   };
 
   return (
@@ -53,21 +63,29 @@ export default function Settings() {
         </div>
 
         <div className="grid gap-6 max-w-2xl">
-          {/* Account Management */}
+          {/* Account Info */}
           <Card>
             <CardHeader>
-              <CardTitle>Account Management</CardTitle>
-              <CardDescription>View and manage your account information</CardDescription>
+              <CardTitle>Account Information</CardTitle>
+              <CardDescription>Your account details</CardDescription>
             </CardHeader>
             <CardContent className="space-y-4">
               <div>
-                <label className="block text-sm font-medium mb-2">Email Address</label>
-                <Input value={email} disabled className="bg-muted" data-testid="input-email-display" />
+                <label className="block text-sm font-medium mb-2">Name</label>
+                <Input value={user?.name ?? ""} disabled className="bg-muted" data-testid="input-name-display" />
               </div>
               <div>
-                <label className="block text-sm font-medium mb-2">Account ID</label>
-                <Input value="ACC_2024_001" disabled className="bg-muted" data-testid="input-account-id" />
+                <label className="block text-sm font-medium mb-2">Email</label>
+                <Input value={user?.email ?? ""} disabled className="bg-muted" data-testid="input-email-display" />
               </div>
+              <div>
+                <label className="block text-sm font-medium mb-2">Role</label>
+                <Input value={user?.isManager ? "Manager" : "Member"} disabled className="bg-muted" data-testid="input-role-display" />
+              </div>
+              <Button variant="outline" className="w-full" onClick={() => logout()} data-testid="button-logout">
+                <LogOut className="w-4 h-4 mr-2" />
+                Sign Out
+              </Button>
             </CardContent>
           </Card>
 
@@ -75,20 +93,34 @@ export default function Settings() {
           <Card>
             <CardHeader>
               <CardTitle>Authentication Code</CardTitle>
-              <CardDescription>Share this code with team managers to be added to their team</CardDescription>
+              <CardDescription>
+                Share your email and this code with a manager to be added to their team
+              </CardDescription>
             </CardHeader>
             <CardContent className="space-y-4">
               <div className="flex gap-2">
-                <Input value={authCode} disabled className="font-mono bg-muted" data-testid="input-auth-code" />
-                <Button onClick={copyToClipboard} variant="outline" size="icon" data-testid="button-copy-code">
+                <Input
+                  value={user?.code ?? ""}
+                  disabled
+                  className="font-mono text-lg tracking-widest bg-muted"
+                  data-testid="input-auth-code"
+                />
+                <Button onClick={copyCode} variant="outline" size="icon" data-testid="button-copy-code">
                   <Copy className="w-4 h-4" />
                 </Button>
               </div>
-              <Button onClick={handleResetCode} variant="secondary" className="w-full" data-testid="button-reset-code">
+              <Button
+                onClick={() => resetCodeMutation.mutate()}
+                variant="secondary"
+                className="w-full"
+                disabled={resetCodeMutation.isPending}
+                data-testid="button-reset-code"
+              >
+                <RefreshCw className={`w-4 h-4 mr-2 ${resetCodeMutation.isPending ? "animate-spin" : ""}`} />
                 Generate New Code
               </Button>
               <p className="text-xs text-muted-foreground">
-                This code is saved securely and can be reset at any time. Share it only with people you trust.
+                Resetting your code will invalidate the old one immediately.
               </p>
             </CardContent>
           </Card>
@@ -97,13 +129,13 @@ export default function Settings() {
           <Card>
             <CardHeader>
               <CardTitle>Appearance</CardTitle>
-              <CardDescription>Customize how the app looks</CardDescription>
+              <CardDescription>Customize how Express AI looks</CardDescription>
             </CardHeader>
-            <CardContent className="space-y-4">
+            <CardContent>
               <div className="flex items-center justify-between">
                 <div>
                   <p className="font-medium">Dark Mode</p>
-                  <p className="text-sm text-muted-foreground">Toggle dark mode on or off</p>
+                  <p className="text-sm text-muted-foreground">Toggle dark/light theme</p>
                 </div>
                 <Button
                   onClick={() => setTheme(theme === "dark" ? "light" : "dark")}
@@ -111,23 +143,51 @@ export default function Settings() {
                   size="icon"
                   data-testid="button-toggle-dark-mode"
                 >
-                  {theme === "dark" ? (
-                    <Sun className="w-4 h-4" />
-                  ) : (
-                    <Moon className="w-4 h-4" />
-                  )}
+                  {theme === "dark" ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
                 </Button>
               </div>
             </CardContent>
           </Card>
 
-          {/* Danger Zone */}
-          <Card className="border-destructive/50">
+          {/* Desktop App */}
+          <Card>
             <CardHeader>
-              <CardTitle className="text-destructive">Danger Zone</CardTitle>
-              <CardDescription>Irreversible actions</CardDescription>
+              <CardTitle>Desktop App</CardTitle>
+              <CardDescription>Download for offline usage</CardDescription>
             </CardHeader>
             <CardContent className="space-y-4">
+              <p className="text-sm text-muted-foreground">
+                Install the desktop app to keep working even when you are offline.
+              </p>
+              <div className="flex flex-wrap gap-2">
+                {downloads.map((item) => (
+                  <Button
+                    key={item.label}
+                    variant="outline"
+                    asChild
+                    data-testid={`button-download-${item.label.toLowerCase()}`}
+                  >
+                    <a href={buildDownloadUrl(item.file)} download>
+                      <item.icon className="w-4 h-4 mr-2" />
+                      {item.label}
+                    </a>
+                  </Button>
+                ))}
+              </div>
+              <div className="flex items-center gap-2 text-xs text-muted-foreground">
+                <Download className="h-3.5 w-3.5" />
+                Files are served from {downloadBaseUrl}
+              </div>
+            </CardContent>
+          </Card>
+
+          {/* Danger Zone */}
+          <Card className="border-destructive/40">
+            <CardHeader>
+              <CardTitle className="text-destructive">Danger Zone</CardTitle>
+              <CardDescription>Permanent, irreversible actions</CardDescription>
+            </CardHeader>
+            <CardContent>
               {!showDeleteConfirm ? (
                 <Button
                   onClick={() => setShowDeleteConfirm(true)}
@@ -140,17 +200,18 @@ export default function Settings() {
                 </Button>
               ) : (
                 <div className="space-y-4">
-                  <p className="text-sm text-foreground">
-                    Are you sure? This action cannot be undone. All your data, projects, and notes will be permanently deleted.
+                  <p className="text-sm">
+                    Are you absolutely sure? All your data, projects, and notes will be permanently deleted. This cannot be undone.
                   </p>
                   <div className="flex gap-2">
                     <Button
-                      onClick={handleDeleteAccount}
+                      onClick={() => deleteAccountMutation.mutate()}
                       variant="destructive"
                       className="flex-1"
+                      disabled={deleteAccountMutation.isPending}
                       data-testid="button-confirm-delete"
                     >
-                      Yes, Delete My Account
+                      Yes, Delete Everything
                     </Button>
                     <Button
                       onClick={() => setShowDeleteConfirm(false)}

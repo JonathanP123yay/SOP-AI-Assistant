@@ -1,5 +1,14 @@
 import { z } from 'zod';
-import { insertProjectSchema, insertTaskSchema, insertNoteSchema, projects, tasks, notes } from './schema';
+import {
+  insertProjectSchema,
+  insertTaskSchema,
+  insertNoteSchema,
+  insertTeamSchema,
+  projects,
+  tasks,
+  notes,
+  teams,
+} from './schema';
 
 export const errorSchemas = {
   validation: z.object({
@@ -96,6 +105,60 @@ export const api = {
       },
     },
   },
+  teams: {
+    list: {
+      method: 'GET' as const,
+      path: '/api/teams' as const,
+      input: z.object({ managerId: z.string() }).optional(),
+      responses: {
+        200: z.array(z.custom<typeof teams.$inferSelect>()),
+        400: errorSchemas.validation,
+      },
+    },
+    create: {
+      method: 'POST' as const,
+      path: '/api/teams' as const,
+      input: insertTeamSchema,
+      responses: {
+        201: z.custom<typeof teams.$inferSelect>(),
+        400: errorSchemas.validation,
+      },
+    },
+    addMember: {
+      method: 'POST' as const,
+      path: '/api/teams/add-member' as const,
+      input: z.object({ teamId: z.number(), userCode: z.string() }),
+      responses: {
+        201: z.custom<any>(),
+        400: errorSchemas.validation,
+      },
+    },
+    members: {
+      method: 'GET' as const,
+      path: '/api/teams/:teamId/members' as const,
+      responses: {
+        200: z.array(z.custom<any>()),
+        400: errorSchemas.validation,
+      },
+    },
+    updateMemberRole: {
+      method: 'PATCH' as const,
+      path: '/api/teams/:teamId/members/:userId/role' as const,
+      input: z.object({ role: z.string() }),
+      responses: {
+        200: z.custom<any>(),
+        400: errorSchemas.validation,
+      },
+    },
+    removeMember: {
+      method: 'DELETE' as const,
+      path: '/api/teams/:teamId/members/:userId' as const,
+      responses: {
+        204: z.void(),
+        400: errorSchemas.validation,
+      },
+    },
+  },
   notes: {
     list: {
       method: 'GET' as const,
@@ -134,6 +197,22 @@ export const api = {
     },
   },
   ai: {
+    assistant: {
+      method: 'POST' as const,
+      path: '/api/ai/assistant' as const,
+      input: z.object({
+        messages: z.array(
+          z.object({
+            role: z.enum(['system', 'user', 'assistant']),
+            content: z.string(),
+          }),
+        ),
+      }),
+      responses: {
+        200: z.object({ reply: z.string() }),
+        400: errorSchemas.validation,
+      },
+    },
     generateSop: {
       method: 'POST' as const,
       path: '/api/ai/generate-sop' as const,

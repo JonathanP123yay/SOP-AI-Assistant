@@ -5,7 +5,9 @@ import { z } from "zod";
 
 export const users = pgTable("users", {
   id: serial("id").primaryKey(),
+  name: varchar("name").notNull(),
   email: varchar("email").unique().notNull(),
+  passwordHash: varchar("password_hash").notNull(),
   code: varchar("code").unique().notNull(),
   isManager: boolean("is_manager").default(false),
   createdAt: timestamp("created_at").defaultNow(),
@@ -22,6 +24,7 @@ export const teamMembers = pgTable("team_members", {
   id: serial("id").primaryKey(),
   teamId: integer("team_id").references(() => teams.id),
   userId: integer("user_id").references(() => users.id),
+  role: text("role").notNull().default("member"),
   createdAt: timestamp("created_at").defaultNow(),
 });
 

@@ -1,12 +1,15 @@
 import {
   Brain,
+  Bot,
   FileText,
   CheckSquare,
   Mail,
   LayoutDashboard,
   Settings,
+  Users,
 } from "lucide-react";
 import { Link, useLocation } from "wouter";
+import { useUser } from "@/hooks/use-user";
 import {
   Sidebar,
   SidebarContent,
@@ -19,20 +22,23 @@ import {
   SidebarHeader,
 } from "@/components/ui/sidebar";
 
-const items = [
-  { title: "Dashboard", url: "/", icon: LayoutDashboard },
-  { title: "Notes", url: "/notes", icon: FileText },
-  { title: "SOPs", url: "/sops", icon: Brain },
-  { title: "Emails", url: "/emails", icon: Mail },
-  { title: "Projects", url: "/projects", icon: CheckSquare },
-];
-
 const bottomItems = [
   { title: "Settings", url: "/settings", icon: Settings },
 ];
 
 export function AppSidebar() {
   const [location] = useLocation();
+  const { user } = useUser();
+
+  const items = [
+    { title: "Dashboard", url: "/", icon: LayoutDashboard },
+    { title: "Notes", url: "/notes", icon: FileText },
+    { title: "Assistant", url: "/assistant", icon: Bot },
+    { title: "SOPs", url: "/sops", icon: Brain },
+    { title: "Emails", url: "/emails", icon: Mail },
+    { title: "Projects", url: "/projects", icon: CheckSquare },
+    ...(user?.isManager ? [{ title: "Teams", url: "/teams", icon: Users }] : []),
+  ];
 
   return (
     <Sidebar className="border-r border-sidebar-border bg-sidebar-background">

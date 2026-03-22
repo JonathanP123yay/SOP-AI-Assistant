@@ -6,18 +6,26 @@ import type {
   User, InsertUser, Team, InsertTeam, TeamMember, InsertTeamMember
 } from "@shared/schema";
 import { db } from "./db";
-import { eq } from "drizzle-orm";
+import { eq, and, inArray } from "drizzle-orm";
 
 export interface IStorage {
   // Users
+  createUser(user: InsertUser): Promise<User>;
+  getUser(id: number): Promise<User | undefined>;
+  getUserByEmail(email: string): Promise<User | undefined>;
   getUserByCode(code: string): Promise<User | undefined>;
   updateUserCode(userId: number, newCode: string): Promise<User | undefined>;
+  deleteUser(id: number): Promise<void>;
+  deleteUserCascade(id: number): Promise<void>;
 
   // Teams
   createTeam(team: InsertTeam): Promise<Team>;
+  getTeam(id: number): Promise<Team | undefined>;
   getTeamsByManager(managerId: number): Promise<Team[]>;
   addTeamMember(teamMember: InsertTeamMember): Promise<TeamMember>;
   getTeamMembers(teamId: number): Promise<(TeamMember & { user: User })[]>;
+  removeTeamMember(teamId: number, userId: number): Promise<void>;
+  updateTeamMemberRole(teamId: number, userId: number, role: string): Promise<TeamMember | undefined>;
 
   // Projects
   getProjects(): Promise<Project[]>;
@@ -43,6 +51,21 @@ export interface IStorage {
 
 export class DatabaseStorage implements IStorage {
   // Users
+  async createUser(user: InsertUser): Promise<User> {
+    const [newUser] = await db.insert(users).values(user).returning();
+    return newUser;
+  }
+
+  async getUser(id: number): Promise<User | undefined> {
+    const [user] = await db.select().from(users).where(eq(users.id, id));
+    return user || undefined;
+  }
+
+  async getUserByEmail(email: string): Promise<User | undefined> {
+    const [user] = await db.select().from(users).where(eq(users.email, email));
+    return user || undefined;
+  }
+
   async getUserByCode(code: string): Promise<User | undefined> {
     const [user] = await db.select().from(users).where(eq(users.code, code));
     return user || undefined;
@@ -53,10 +76,44 @@ export class DatabaseStorage implements IStorage {
     return updated || undefined;
   }
 
+  async deleteUser(id: number): Promise<void> {
+    await db.delete(users).where(eq(users.id, id));
+  }
+
+  async deleteUserCascade(id: number): Promise<void> {
+    const managedTeams = await db.select({ id: teams.id }).from(teams).where(eq(teams.managerId, id));
+    const teamIds = managedTeams.map((team) => team.id);
+
+    if (teamIds.length > 0) {
+      const projectRows = await db
+        .select({ id: projects.id })
+        .from(projects)
+        .where(inArray(projects.teamId, teamIds));
+      const projectIds = projectRows.map((project) => project.id);
+
+      if (projectIds.length > 0) {
+        await db.delete(tasks).where(inArray(tasks.projectId, projectIds));
+        await db.delete(notes).where(inArray(notes.projectId, projectIds));
+        await db.delete(projects).where(inArray(projects.id, projectIds));
+      }
+
+      await db.delete(teamMembers).where(inArray(teamMembers.teamId, teamIds));
+      await db.delete(teams).where(inArray(teams.id, teamIds));
+    }
+
+    await db.delete(teamMembers).where(eq(teamMembers.userId, id));
+    await db.delete(users).where(eq(users.id, id));
+  }
+
   // Teams
   async createTeam(team: InsertTeam): Promise<Team> {
     const [newTeam] = await db.insert(teams).values(team).returning();
     return newTeam;
+  }
+
+  async getTeam(id: number): Promise<Team | undefined> {
+    const [team] = await db.select().from(teams).where(eq(teams.id, id));
+    return team || undefined;
   }
 
   async getTeamsByManager(managerId: number): Promise<Team[]> {
@@ -78,9 +135,17 @@ export class DatabaseStorage implements IStorage {
     return result;
   }
 
-  private async getUser(userId: number): Promise<User | undefined> {
-    const [user] = await db.select().from(users).where(eq(users.id, userId));
-    return user || undefined;
+  async removeTeamMember(teamId: number, userId: number): Promise<void> {
+    await db.delete(teamMembers).where(and(eq(teamMembers.teamId, teamId), eq(teamMembers.userId, userId)));
+  }
+
+  async updateTeamMemberRole(teamId: number, userId: number, role: string): Promise<TeamMember | undefined> {
+    const [updated] = await db
+      .update(teamMembers)
+      .set({ role })
+      .where(and(eq(teamMembers.teamId, teamId), eq(teamMembers.userId, userId)))
+      .returning();
+    return updated || undefined;
   }
 
   // Projects

@@ -3,17 +3,13 @@ import type { Server } from "http";
 import { storage } from "./storage";
 import { api } from "@shared/routes";
 import { z } from "zod";
-import OpenAI from "openai";
+import { llamaChatCompletion } from "./llama";
 import crypto from "crypto";
+import { signup, login, logout, me, requireAuth } from "./auth";
 
 function generateCode(): string {
   return Math.random().toString(36).substring(2, 10).toUpperCase();
 }
-
-const openai = new OpenAI({
-  apiKey: process.env.AI_INTEGRATIONS_OPENAI_API_KEY,
-  baseURL: process.env.AI_INTEGRATIONS_OPENAI_BASE_URL,
-});
 
 // For demonstration: In a real app, this would be a secure Replit Secret
 const SERVER_SECRET_KEY = process.env.SESSION_SECRET || "default-secret-key-change-me";
@@ -46,6 +42,30 @@ export async function registerRoutes(
   app: Express
 ): Promise<Server> {
   
+  // -- Auth --
+  app.post("/api/auth/signup", signup);
+  app.post("/api/auth/login", login);
+  app.post("/api/auth/logout", logout);
+  app.get("/api/auth/me", me);
+  app.delete("/api/users/:id", requireAuth, async (req, res) => {
+    try {
+      const userId = Number(req.params.id);
+      const requesterId = (req as any).userId;
+      if (Number.isNaN(userId)) {
+        return res.status(400).json({ message: "Invalid user id" });
+      }
+      if (userId !== requesterId) {
+        return res.status(403).json({ message: "Not authorized to delete this user" });
+      }
+      await storage.deleteUserCascade(userId);
+      req.session.destroy(() => {});
+      res.clearCookie("connect.sid");
+      res.status(204).send();
+    } catch (err) {
+      res.status(500).json({ message: "Failed to delete user" });
+    }
+  });
+
   // -- Projects --
   app.get(api.projects.list.path, async (req, res) => {
     const projects = await storage.getProjects();
@@ -164,7 +184,12 @@ export async function registerRoutes(
         content: encryptedContent,
         metadata: { ...(input.metadata as object || {}), signature }
       });
-      res.status(201).json(note);
+      try {
+        const decrypted = decrypt(note.content);
+        res.status(201).json({ ...note, content: decrypted });
+      } catch (e) {
+        res.status(201).json(note);
+      }
     } catch (err) {
       if (err instanceof z.ZodError) {
         return res.status(400).json({ message: err.errors[0].message, field: err.errors[0].path.join('.') });
@@ -210,6 +235,29 @@ export async function registerRoutes(
 
 
   // -- AI Endpoints --
+  app.post(api.ai.assistant.path, async (req, res) => {
+    try {
+      const { messages } = api.ai.assistant.input.parse(req.body);
+      const systemPrompt =
+        "You are Express AI, a helpful assistant for managing projects, notes, SOPs, and emails. Be concise, accurate, and ask clarifying questions when needed.";
+
+      const filtered = messages.filter((message) => message.role !== "system");
+      const recent = filtered.slice(-20);
+
+      const reply = await llamaChatCompletion(
+        [{ role: "system", content: systemPrompt }, ...recent],
+        { temperature: 0.4 }
+      );
+
+      res.json({ reply });
+    } catch (err) {
+      if (err instanceof z.ZodError) {
+        return res.status(400).json({ message: err.errors[0].message });
+      }
+      res.status(500).json({ message: "Internal error" });
+    }
+  });
+
   app.post(api.ai.generateSop.path, async (req, res) => {
     try {
       const { topic, context } = api.ai.generateSop.input.parse(req.body);
@@ -221,21 +269,26 @@ export async function registerRoutes(
       
       const userPrompt = `Topic: ${topic}\n${context ? `Additional Context: ${context}` : ''}`;
       
-      const response = await openai.chat.completions.create({
-        model: "gpt-5.1",
-        messages: [
+      const content = (await llamaChatCompletion(
+        [
           { role: "system", content: systemPrompt },
-          { role: "user", content: userPrompt }
-        ]
-      });
-
-      const content = response.choices[0]?.message.content || "Failed to generate SOP";
+          { role: "user", content: userPrompt },
+        ],
+        { temperature: 0.2 }
+      )) || "Failed to generate SOP";
       
       // Basic conflict check during generation against all existing SOPs
       const sops = await storage.getNotes("sop");
       const conflicts: string[] = [];
       
       if (sops.length > 0) {
+        const decryptedSops = sops.map((sop) => {
+          try {
+            return { ...sop, content: decrypt(sop.content) };
+          } catch (e) {
+            return sop;
+          }
+        });
         const checkPrompt = `You are a compliance officer. 
         Review the new SOP and check if it conflicts with any existing SOPs.
         If there are conflicts, list them explicitly. If none, return a JSON array with an empty array.
@@ -245,20 +298,19 @@ export async function registerRoutes(
         ${content}
         
         Existing SOPs:
-        ${sops.map(s => `Title: ${s.title}\nContent: ${s.content}`).join('\n\n')}`;
+        ${decryptedSops.map(s => `Title: ${s.title}\nContent: ${s.content}`).join('\n\n')}`;
         
-        const conflictResponse = await openai.chat.completions.create({
-          model: "gpt-5.1",
-          messages: [
+        const conflictText = await llamaChatCompletion(
+          [
             { role: "system", content: "Respond ONLY with a JSON array of strings describing conflicts. If no conflicts, respond with []." },
-            { role: "user", content: checkPrompt }
+            { role: "user", content: checkPrompt },
           ],
-          response_format: { type: "json_object" } // Using json_object might need an object wrapping, let's just parse text
-        });
+          { temperature: 0 }
+        );
         
         try {
           // Parse as text expecting an array or an object
-          const raw = conflictResponse.choices[0]?.message.content || "[]";
+          const raw = conflictText || "[]";
           let parsed;
           if (raw.trim().startsWith('{')) {
              const obj = JSON.parse(raw);
@@ -288,15 +340,13 @@ export async function registerRoutes(
     try {
       const { subject, keyPoints } = api.ai.draftEmail.input.parse(req.body);
       
-      const response = await openai.chat.completions.create({
-        model: "gpt-5.1",
-        messages: [
+      const content = await llamaChatCompletion(
+        [
           { role: "system", content: "You are a professional assistant who drafts clean, clear, and polite emails. Generate only the email body based on the subject and key points. Do not include subject line in the response." },
-          { role: "user", content: `Subject: ${subject}\nKey Points:\n${keyPoints}` }
-        ]
-      });
-
-      const content = response.choices[0]?.message.content || "";
+          { role: "user", content: `Subject: ${subject}\nKey Points:\n${keyPoints}` },
+        ],
+        { temperature: 0.4 }
+      );
       res.json({ content });
     } catch (err) {
       res.status(400).json({ message: "Bad request" });
@@ -311,6 +361,13 @@ export async function registerRoutes(
       if (sops.length === 0) {
         return res.json({ conflicts: [] });
       }
+      const decryptedSops = sops.map((sop) => {
+        try {
+          return { ...sop, content: decrypt(sop.content) };
+        } catch (e) {
+          return sop;
+        }
+      });
 
       const checkPrompt = `You are a compliance officer. 
         Review the provided text and check if it conflicts with any existing company policies/SOPs.
@@ -320,20 +377,19 @@ export async function registerRoutes(
         ${content}
         
         Existing SOPs:
-        ${sops.map(s => `Title: ${s.title}\nContent: ${s.content}`).join('\n\n')}`;
+        ${decryptedSops.map(s => `Title: ${s.title}\nContent: ${s.content}`).join('\n\n')}`;
         
-      const conflictResponse = await openai.chat.completions.create({
-        model: "gpt-5.1",
-        messages: [
+      const conflictText = await llamaChatCompletion(
+        [
           { role: "system", content: "Respond ONLY with a JSON object containing a 'conflicts' array of strings. If no conflicts, the array should be empty. e.g. {\"conflicts\": []}" },
-          { role: "user", content: checkPrompt }
+          { role: "user", content: checkPrompt },
         ],
-        response_format: { type: "json_object" }
-      });
+        { temperature: 0 }
+      );
       
       let conflicts: string[] = [];
       try {
-        const parsed = JSON.parse(conflictResponse.choices[0]?.message.content || '{"conflicts": []}');
+        const parsed = JSON.parse(conflictText || '{"conflicts": []}');
         if (Array.isArray(parsed.conflicts)) {
           conflicts = parsed.conflicts;
         }
@@ -348,31 +404,6 @@ export async function registerRoutes(
   });
 
   
-  // Seed initial data if none exists
-  storage.getProjects().then(async (projects) => {
-    if (projects.length === 0) {
-      const project = await storage.createProject({
-        name: "General Operations",
-        description: "Company-wide operations and task management",
-      });
-      
-      await storage.createTask({
-        title: "Review new SOP templates",
-        description: "Check the AI generated SOP formats",
-        status: "todo",
-        priority: "high",
-        projectId: project.id
-      });
-      
-      await storage.createNote({
-        type: "sop",
-        title: "Remote Work Policy",
-        content: "# Remote Work Policy\n\nAll employees are allowed to work remotely 2 days a week. Core hours are 10 AM to 3 PM EST.",
-        projectId: project.id
-      });
-    }
-  }).catch(console.error);
-
   // -- User Code Management --
   app.post("/api/users/code/reset", async (req, res) => {
     try {
@@ -388,27 +419,61 @@ export async function registerRoutes(
 
   app.get("/api/users/:userId/code", async (req, res) => {
     try {
-      const user = await storage.getUserByCode("");
-      res.json({ code: user?.code || "" });
+      const userId = Number(req.params.userId);
+      if (Number.isNaN(userId)) {
+        return res.status(400).json({ message: "Invalid user id" });
+      }
+      const user = await storage.getUser(userId);
+      if (!user) return res.status(404).json({ message: "User not found" });
+      res.json({ code: user.code });
     } catch (err) {
       res.status(500).json({ message: "Failed to get code" });
     }
   });
 
   // -- Team Management --
-  app.post("/api/teams", async (req, res) => {
+  app.get("/api/teams", requireAuth, async (req, res) => {
     try {
-      const { name, managerId } = req.body;
-      const team = await storage.createTeam({ name, managerId: managerId || 1 });
+      const managerIdRaw = req.query.managerId as string | undefined;
+      const managerId = managerIdRaw ? Number(managerIdRaw) : NaN;
+      const requesterId = (req as any).userId;
+      if (!managerIdRaw || Number.isNaN(managerId)) {
+        return res.status(400).json({ message: "managerId is required" });
+      }
+      if (managerId !== requesterId) {
+        return res.status(403).json({ message: "Not authorized to view these teams" });
+      }
+      const teams = await storage.getTeamsByManager(requesterId);
+      res.json(teams);
+    } catch (err) {
+      res.status(500).json({ message: "Failed to get teams" });
+    }
+  });
+
+  app.post("/api/teams", requireAuth, async (req, res) => {
+    try {
+      const { name } = req.body;
+      const managerId = (req as any).userId;
+      const user = await storage.getUser(managerId);
+      if (!user?.isManager) {
+        return res.status(403).json({ message: "Only managers can create teams" });
+      }
+      const team = await storage.createTeam({ name, managerId });
       res.status(201).json(team);
     } catch (err) {
       res.status(500).json({ message: "Failed to create team" });
     }
   });
 
-  app.post("/api/teams/add-member", async (req, res) => {
+  app.post("/api/teams/add-member", requireAuth, async (req, res) => {
     try {
       const { teamId, userCode } = req.body;
+      const requesterId = (req as any).userId;
+      const team = await storage.getTeam(Number(teamId));
+      if (!team) return res.status(404).json({ message: "Team not found" });
+      if (team.managerId !== requesterId) {
+        return res.status(403).json({ message: "Not authorized to add members to this team" });
+      }
       const user = await storage.getUserByCode(userCode);
       if (!user) return res.status(404).json({ message: "User code not found" });
       
@@ -419,12 +484,68 @@ export async function registerRoutes(
     }
   });
 
-  app.get("/api/teams/:teamId/members", async (req, res) => {
+  app.get("/api/teams/:teamId/members", requireAuth, async (req, res) => {
     try {
-      const members = await storage.getTeamMembers(Number(req.params.teamId));
+      const teamId = Number(req.params.teamId);
+      const requesterId = (req as any).userId;
+      const team = await storage.getTeam(teamId);
+      if (!team) return res.status(404).json({ message: "Team not found" });
+      if (team.managerId !== requesterId) {
+        return res.status(403).json({ message: "Not authorized to view members of this team" });
+      }
+      const members = await storage.getTeamMembers(teamId);
       res.json(members);
     } catch (err) {
       res.status(500).json({ message: "Failed to get team members" });
+    }
+  });
+
+  app.patch("/api/teams/:teamId/members/:userId/role", requireAuth, async (req, res) => {
+    try {
+      const teamId = Number(req.params.teamId);
+      const userId = Number(req.params.userId);
+      if (Number.isNaN(teamId) || Number.isNaN(userId)) {
+        return res.status(400).json({ message: "Invalid teamId or userId" });
+      }
+
+      const { role } = z.object({ role: z.string().min(1).max(50) }).parse(req.body);
+      const team = await storage.getTeam(teamId);
+      if (!team) return res.status(404).json({ message: "Team not found" });
+
+      const requesterId = (req as any).userId;
+      if (team.managerId !== requesterId) {
+        return res.status(403).json({ message: "Not authorized to update roles for this team" });
+      }
+
+      const updated = await storage.updateTeamMemberRole(teamId, userId, role.trim());
+      if (!updated) return res.status(404).json({ message: "Team member not found" });
+
+      res.json(updated);
+    } catch (err) {
+      if (err instanceof z.ZodError) {
+        return res.status(400).json({ message: err.errors[0].message });
+      }
+      res.status(500).json({ message: "Failed to update member role" });
+    }
+  });
+
+  app.delete("/api/teams/:teamId/members/:userId", requireAuth, async (req, res) => {
+    try {
+      const teamId = Number(req.params.teamId);
+      const userId = Number(req.params.userId);
+      const requesterId = (req as any).userId;
+      if (Number.isNaN(teamId) || Number.isNaN(userId)) {
+        return res.status(400).json({ message: "Invalid teamId or userId" });
+      }
+      const team = await storage.getTeam(teamId);
+      if (!team) return res.status(404).json({ message: "Team not found" });
+      if (team.managerId !== requesterId) {
+        return res.status(403).json({ message: "Not authorized to remove members from this team" });
+      }
+      await storage.removeTeamMember(teamId, userId);
+      res.status(204).send();
+    } catch (err) {
+      res.status(500).json({ message: "Failed to remove team member" });
     }
   });
 
